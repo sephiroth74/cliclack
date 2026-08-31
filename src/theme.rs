@@ -27,12 +27,24 @@ const S_CORNER_TOP_RIGHT: Emoji = Emoji("╮", "+");
 const S_CONNECT_LEFT: Emoji = Emoji("├", "+");
 const S_CORNER_BOTTOM_RIGHT: Emoji = Emoji("╯", "+");
 
+const S_ARROW_UP: Emoji = Emoji("↑", "^");
+const S_ARROW_DOWN: Emoji = Emoji("↓", "v");
+
 const S_INFO: Emoji = Emoji("●", "•");
 const S_WARN: Emoji = Emoji("▲", "!");
 const S_ERROR: Emoji = Emoji("■", "x");
 
 const S_SPINNER: Emoji = Emoji("◒◐◓◑", "•oO0");
 const S_PROGRESS: Emoji = Emoji("■□", "#-");
+
+/// Wraps text lines to fit the current terminal width minus the given padding.
+pub fn termwrap(text: &str, padding: u16) -> String {
+    let width = console::Term::stderr().size().1;
+    text.lines()
+        .map(|line| textwrap::fill(line, width.saturating_sub(padding) as usize))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// The state of the prompt rendering.
 pub enum ThemeState {
@@ -302,6 +314,35 @@ pub trait Theme {
         )
     }
 
+    /// Formats the footer for the autocomplete prompt (like `└◇ {message}`).
+    fn format_footer_for_autocomplete(&self, state: &ThemeState, message: &str) -> String {
+        self.format_footer_with_message(state, message)
+    }
+
+    /// Formats the scroll indicator arrows for a paginated list's footer.
+    fn format_scroll_indicator(&self, state: &ThemeState, has_above: bool, has_below: bool) -> String {
+        if !has_above && !has_below {
+            return String::new();
+        }
+
+        let highlighted = Style::new().cyan();
+        let muted = Style::new().dim();
+        let slash = self.bar_color(state).apply_to('/');
+
+        let up = if has_above {
+            highlighted.apply_to(S_ARROW_UP)
+        } else {
+            muted.apply_to(S_ARROW_UP)
+        };
+        let down = if has_below {
+            highlighted.apply_to(S_ARROW_DOWN)
+        } else {
+            muted.apply_to(S_ARROW_DOWN)
+        };
+
+        format!("{up}{slash}{down}")
+    }
+
     /// Formats the input cursor with the given style adding frame bars around.
     ///
     /// It hides the cursor when the input is not active.
@@ -468,6 +509,26 @@ pub trait Theme {
         )
     }
 
+    /// Returns the simple item without checkbox, hints, and frame bars around the item.
+    fn simple_item(
+        &self,
+        state: &ThemeState,
+        active: bool, // when cursors highlights item
+        label: &str,
+    ) -> String {
+        let label_style = self.checkbox_style(state, false, active);
+        label_style.apply_to(label).to_string()
+    }
+
+    /// Returns the full autocomplete item formatting with frame bars around.
+    fn format_autocomplete_item(&self, _state: &ThemeState, active: bool, label: &str) -> String {
+        format!(
+            "{bar}  {item}\n",
+            bar = self.bar_color(&ThemeState::Submit).apply_to(S_BAR),
+            item = self.simple_item(&ThemeState::Submit, active, label)
+        )
+    }
+
     /// Returns the full confirmation prompt rendering.
     fn format_confirm(&self, state: &ThemeState, confirm: bool) -> String {
         let yes = self.radio_item(state, confirm, "Yes", "");
@@ -580,14 +641,21 @@ pub trait Theme {
         S_PROGRESS.to_string()
     }
 
-    /// Returns the multiline note message rendering, taking into account whether
-    /// or not it's an inline vs. outro note.
-    fn format_note_generic(&self, is_outro: bool, prompt: &str, message: &str) -> String {
-        let message = format!("\n{message}\n");
-        let width = 2 + message
-            .split('\n')
-            .fold(0usize, |acc, line| display_width(line).max(acc))
-            .max(display_width(prompt));
+    /// Returns the multiline note message rendering with a symbol,
+    /// taking into account whether or not it's an inline vs. outro note.
+    fn format_note_with_symbol(
+        &self,
+        is_outro: bool,
+        symbol: &str,
+        prompt: &str,
+        message: &str,
+    ) -> String {
+        // If the prompt is visually empty, clean it up.
+        let prompt = (display_width(prompt) == 0).then(|| "").unwrap_or(prompt);
+
+        // Wrap text to fit terminal width, accounting for box border overhead.
+        let prompt = termwrap(prompt, 7);
+        let message = termwrap(message, 6);
 
         let bar_color = self.bar_color(&ThemeState::Submit);
         let text_color = self.input_style(&ThemeState::Submit);
@@ -597,16 +665,60 @@ pub trait Theme {
         let symbol = if is_outro {
             bar_color.apply_to(S_CONNECT_LEFT).to_string()
         } else {
-            self.state_symbol(&ThemeState::Submit)
+            symbol.to_string()
         };
 
-        // Render the header.
-        let header = format!(
-            "{symbol}  {prompt} {horizontal_bar}{corner}\n",
-            horizontal_bar =
-                bar_color.apply_to(S_BAR_H.to_string().repeat(width - display_width(prompt))),
+        let prompt_lines: Vec<&str> = prompt.lines().collect();
+
+        // Handle an empty prompt.
+        let message = if prompt.is_empty() {
+            // Visually, omitting an empty line inside of the block above the message.
+            message.to_string() + "\n"
+        } else {
+            // Add a new line above the message (below the header).
+            format!("\n{message}\n")
+        };
+
+        // The "header line" is the last prompt line.
+        let last_header_line = prompt_lines
+            .last()
+            .map(|l| format!("  {l} "))
+            .unwrap_or_default();
+
+        let width = message
+            .split('\n')
+            .fold(0usize, |acc, line| (display_width(line) + 2).max(acc))
+            .max(display_width(&last_header_line));
+
+        // Render preamble lines (all but last): symbol on first, bar on the rest.
+        let mut header = prompt_lines
+            .iter()
+            .take(prompt_lines.len().saturating_sub(1))
+            .enumerate()
+            .map(|(i, line)| {
+                if i == 0 {
+                    format!("{symbol}  {line}\n")
+                } else {
+                    format!("{bar}  {line}\n", bar = bar_color.apply_to(S_BAR))
+                }
+            })
+            .collect::<String>();
+
+        // The box-top line: symbol (or bar for multi-line prompt) + header_line + bars + corner.
+        let left_symbol = if prompt_lines.len() > 1 {
+            bar_color.apply_to(S_BAR).to_string()
+        } else {
+            symbol.clone()
+        };
+        header.push_str(&format!(
+            "{left_symbol}{last_header_line}{horizontal_bar}{corner}\n",
+            horizontal_bar = bar_color.apply_to(
+                S_BAR_H
+                    .to_string()
+                    .repeat(2 + width - display_width(&last_header_line))
+            ),
             corner = bar_color.apply_to(S_CORNER_TOP_RIGHT),
-        );
+        ));
 
         // Render the body, with multi-line support.
         #[allow(clippy::format_collect)]
@@ -617,7 +729,7 @@ pub trait Theme {
                     "{bar}  {line}{spaces}{bar}\n",
                     bar = bar_color.apply_to(S_BAR),
                     line = text_color.apply_to(line),
-                    spaces = " ".repeat(width - display_width(line) + 1)
+                    spaces = " ".repeat(width - display_width(line))
                 )
             })
             .collect::<String>();
@@ -625,23 +737,34 @@ pub trait Theme {
         // Render the footer. Depending on whether or not this is an outro note,
         // we'll either use the bar end or the connecting left bar.
         let footer = if is_outro {
-            bar_color
-                .apply_to(format!(
-                    "{S_BAR_END}{horizontal_bar}{S_CORNER_BOTTOM_RIGHT}\n",
-                    horizontal_bar = S_BAR_H.to_string().repeat(width + 3),
-                ))
-                .to_string()
+            bar_color.apply_to(format!(
+                "{S_BAR_END}{horizontal_bar}{S_CORNER_BOTTOM_RIGHT}\n",
+                horizontal_bar = S_BAR_H.to_string().repeat(width + 2),
+            ))
         } else {
-            bar_color
-                .apply_to(format!(
-                    "{S_CONNECT_LEFT}{horizontal_bar}{S_CORNER_BOTTOM_RIGHT}\n{bar}\n",
-                    horizontal_bar = S_BAR_H.to_string().repeat(width + 3),
-                    bar = bar_color.apply_to(S_BAR),
-                ))
-                .to_string()
-        };
+            bar_color.apply_to(format!(
+                "{S_CONNECT_LEFT}{horizontal_bar}{S_CORNER_BOTTOM_RIGHT}\n{bar}\n",
+                horizontal_bar = S_BAR_H.to_string().repeat(width + 2),
+                bar = bar_color.apply_to(S_BAR),
+            ))
+        }
+        .to_string();
 
         header + &body + &footer
+    }
+
+    /// Returns the multiline note message rendering, taking into account whether
+    /// or not it's an inline vs. outro note.
+    ///
+    /// Note: keeping this method for backward compatibility after introducing the
+    /// [`Theme::format_note_with_symbol`].
+    fn format_note_generic(&self, is_outro: bool, prompt: &str, message: &str) -> String {
+        let symbol = if display_width(prompt) == 0 {
+            self.remark_symbol()
+        } else {
+            self.state_symbol(&ThemeState::Submit)
+        };
+        self.format_note_with_symbol(is_outro, &symbol, prompt, message)
     }
 
     /// Formats an inline note message.
@@ -709,10 +832,21 @@ pub fn reset_theme() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use console::{strip_ansi_codes, style};
 
     #[test]
     fn format_note() {
         // A simple backward compatibility check.
         ClackTheme.format_note("my prompt", "my message");
+    }
+
+    #[test]
+    fn format_note_with_styled_empty_prompt() {
+        let prompt = style("").blue().to_string();
+        let rendered = ClackTheme.format_note(&prompt, "my message");
+        let rendered = strip_ansi_codes(&rendered);
+
+        assert!(!rendered.contains('◇'));
+        assert!(rendered.starts_with('├'));
     }
 }

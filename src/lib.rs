@@ -36,9 +36,7 @@
 //!
 //! ## Cancellation
 //!
-//! `Esc` cancels the prompt sequence with a nice message.
-//! `Ctrl+C` will be handled gracefully (same as `Esc`) if you set up a Ctrl+C
-//! handler, eg. with the `ctrlc` crate.
+//! `Esc`/`Ctrl-C` cancels the prompt sequence with a nice message.
 //!
 //! # Components
 //!
@@ -147,6 +145,31 @@
 //! typing enabled by [`Select::filter_mode`] and [`MultiSelect::filter_mode`]
 //! respectively.
 //!
+//! ## Input Autocomplete
+//!
+//! The [`Input::autocomplete`] method enables autocompletion of the input text by suggestions.
+//!
+//! <img src="https://github.com/fadeevab/cliclack/raw/main/media/cliclack-autocomplete.gif" width="40%">
+//!
+//! ```
+//! # fn test() -> std::io::Result<()> {
+//! use cliclack::input;
+//!
+//! let language: String = input("Pick a language")
+//!     .default_input("rust")
+//!     .autocomplete(vec![
+//!         "typescript".to_string(),
+//!         "python".to_string(),
+//!         "go".to_string(),
+//!         "c".to_string(),
+//!      ])
+//!     .interact()?;
+//! # Ok(())
+//! # }
+//! # test().ok(); // Ignoring I/O runtime errors.
+//!
+//! ```
+//!
 //! ## Spinner
 //!
 //! ```
@@ -210,6 +233,8 @@
 //!
 //! Plain text output without any interaction.
 //!
+//! <img src="https://github.com/fadeevab/cliclack/raw/main/media/cliclack-logs.jpg" width="40%">
+//!
 //! ```
 //! # fn test() -> std::io::Result<()> {
 //! use cliclack::log;
@@ -218,6 +243,15 @@
 //! log::warning("Something is wrong")?;
 //! log::error("Something is terribly wrong")?;
 //! # Ok(())
+//! # }
+//! # test().ok(); // Ignoring I/O runtime errors.
+//! ```
+//!
+//! You can also use multiline note boxes.
+//!
+//! ```
+//! # fn test() -> std::io::Result<()> {
+//! cliclack::note("Next steps", "1. Do this\n2. Do that\n3. 🚀")
 //! # }
 //! # test().ok(); // Ignoring I/O runtime errors.
 //! ```
@@ -253,18 +287,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, unused_qualifications)]
 
+mod autocomplete;
 mod confirm;
 mod filter;
 mod input;
 mod multiprogress;
 mod multiselect;
-mod view;
 mod password;
 mod progress;
 mod prompt;
 mod select;
+mod suggest;
 mod theme;
 mod validate;
+mod view;
 
 use console::Term;
 use std::fmt::Display;
@@ -273,7 +309,7 @@ use std::io;
 use theme::THEME;
 
 // 🎨 Export of the theme API.
-pub use theme::{reset_theme, set_theme, Theme, ThemeState};
+pub use theme::{reset_theme, set_theme, termwrap, Theme, ThemeState};
 // 🎨 Re-export for some `Theme` trait methods.
 pub use prompt::cursor::StringCursor;
 
@@ -284,6 +320,7 @@ pub use multiselect::MultiSelect;
 pub use password::Password;
 pub use progress::ProgressBar;
 pub use select::Select;
+pub use suggest::Suggest;
 pub use validate::Validate;
 
 fn term_write(line: impl Display) -> io::Result<()> {
@@ -383,6 +420,8 @@ pub fn multi_progress(prompt: impl Display) -> MultiProgress {
 }
 
 /// Prints a note message.
+///
+/// If `prompt` is empty, the message will be printed without a symbol.
 pub fn note(prompt: impl Display, message: impl Display) -> io::Result<()> {
     term_write(
         THEME
@@ -406,36 +445,48 @@ pub mod log {
     }
 
     /// Prints a remark message.
+    ///
+    /// The message can be multiline.
     pub fn remark(text: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().remark_symbol();
         log(text, symbol)
     }
 
-    /// Prints an info message.
+    /// Prints a info message.
+    ///
+    /// The message can be multiline.
     pub fn info(text: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().info_symbol();
         log(text, symbol)
     }
 
     /// Prints a warning message.
+    ///
+    /// The message can be multiline.
     pub fn warning(message: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().warning_symbol();
         log(message, symbol)
     }
 
-    /// Prints an error message.
+    /// Prints a error message.
+    ///
+    /// The message can be multiline.
     pub fn error(message: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().error_symbol();
         log(message, symbol)
     }
 
     /// Prints a success message.
+    ///
+    /// The message can be multiline.
     pub fn success(message: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().active_symbol();
         log(message, symbol)
     }
 
     /// Prints a submitted step message.
+    ///
+    /// The message can be multiline.
     pub fn step(message: impl Display) -> io::Result<()> {
         let symbol = THEME.read().unwrap().submit_symbol();
         log(message, symbol)

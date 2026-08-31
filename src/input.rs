@@ -3,6 +3,8 @@ use std::{fmt::Display, str::FromStr};
 
 use console::Key;
 
+use crate::autocomplete::Autocomplete;
+use crate::suggest::Suggest;
 use crate::{
     prompt::{
         cursor::StringCursor,
@@ -63,6 +65,7 @@ pub struct Input {
     multiline: Multiline,
     validate_on_enter: Option<ValidationCallback>,
     validate_interactively: Option<ValidationCallback>,
+    autocomplete: Option<Autocomplete>,
 }
 
 impl Input {
@@ -141,6 +144,20 @@ impl Input {
         self
     }
 
+    /// Enables autocomplete suggestions for the input.
+    ///
+    /// Multiple autocomplete suggestion sources are supported:
+    /// 1. `Vec<String>`: suggestions are matched by their own contents via a fuzzy search.
+    /// 2. `Vec<Rc<RefCell<T>>>`: suggestions are matched by their labels taken from `item.as_ref()`.
+    /// 3. `Fn(&str) -> Vec<T>`: dynamic suggestions computed for the given input query.
+    pub fn autocomplete<S>(mut self, source: S) -> Self
+    where
+        S: Suggest<Result = String> + 'static,
+    {
+        self.autocomplete = Some(Autocomplete::new(source));
+        self
+    }
+
     /// Starts the prompt interaction.
     pub fn interact<T>(&mut self) -> io::Result<T>
     where
@@ -175,6 +192,20 @@ where
     fn on(&mut self, event: &Event) -> State<T> {
         let Event::Key(key) = event;
         let mut submit = false;
+
+        if let Some(autocompletion) = &mut self.autocomplete {
+            if let Some(state) = autocompletion.on(key, &self.input.to_string()) {
+                match state {
+                    State::Submit(value) => {
+                        self.input.clear();
+                        self.input.extend(&value);
+                        self.input.move_end();
+                    }
+                    State::Cancel => return State::Cancel, // Workaround for `Esc`: "cancel cancelling".
+                    _ => {}
+                }
+            }
+        }
 
         match key {
             // Multiline: editing -> preview.
@@ -245,15 +276,24 @@ where
         } else {
             theme.format_input(&state.into(), &self.input)
         };
-        let part3 = theme.format_footer_with_message(
-            &state.into(),
-            match self.multiline {
-                Multiline::Editing => "[Esc](Preview)",
-                Multiline::Preview => "[Enter](Submit)",
-                _ => "",
-            },
-        );
+        let part3 = if self.autocomplete.is_some() {
+            theme.format_footer_for_autocomplete(&state.into(), "")
+        } else {
+            theme.format_footer_with_message(
+                &state.into(),
+                match self.multiline {
+                    Multiline::Editing => "[Esc](Preview)",
+                    Multiline::Preview => "[Enter](Submit)",
+                    _ => "",
+                },
+            )
+        };
+        let part4 = if let Some(autocomplete) = &self.autocomplete {
+            autocomplete.render(state)
+        } else {
+            String::new()
+        };
 
-        part1 + &part2 + &part3
+        part1 + &part2 + &part3 + &part4
     }
 }

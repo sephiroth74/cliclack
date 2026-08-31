@@ -98,7 +98,7 @@ pub trait PromptInteraction<T> {
                 _ => {}
             }
 
-            match term.read_key() {
+            match term.read_key_raw() {
                 Ok(Key::Escape) => {
                     state = State::Cancel;
 
@@ -108,7 +108,17 @@ pub trait PromptInteraction<T> {
                     }
                 }
 
+                Ok(Key::CtrlC) => state = State::Cancel,
+
                 Ok(key) => {
+                    // Emacs-style keybindings.
+                    let key = match key {
+                        Key::Char('\x01') => Key::Home,      // Ctrl-A
+                        Key::Char('\x05') => Key::End,       // Ctrl-E
+                        Key::Char('\x10') => Key::ArrowUp,   // Ctrl-P
+                        Key::Char('\x0e') => Key::ArrowDown, // Ctrl-N
+                        _ => key,
+                    };
                     let word_editing = self.allow_word_editing();
                     if let Some(cursor) = self.input() {
                         match key {
@@ -160,7 +170,7 @@ pub trait PromptInteraction<T> {
                     state = self.on(&Event::Key(key));
                 }
 
-                // Handle Ctrl-C as a cancel event.
+                // Legacy handling of Ctrl-C as a cancel event. Might not be needed, but keeping it to be safe.
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => state = State::Cancel,
 
                 // Don't handle other errors, just break the loop and propagate
